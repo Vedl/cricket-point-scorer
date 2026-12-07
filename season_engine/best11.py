@@ -65,6 +65,8 @@ def cricket_ranges(gameweek=None) -> dict[str, tuple[int, int]]:
 
 FOOTBALL_RANGES = {"GK": (1, 1), "DEF": (3, 5), "MID": (3, 5), "FWD": (1, 3)}
 
+BENCH_BOOST_SIZE = 15
+
 
 def select_best_11(
     squad: list[dict],
@@ -74,6 +76,9 @@ def select_best_11(
     ir_player: Optional[str] = None,
     gameweek=None,
     enforce_ir: bool = False,
+    captain: Optional[str] = None,
+    captain_multiplier: int = 1,
+    bench_boost: bool = False,
 ) -> tuple[list[dict], list[str]]:
     """Return ``(best_team, warnings)``.
 
@@ -82,6 +87,15 @@ def select_best_11(
 
     ``enforce_ir``: when True the IR player is always excluded; when False the
     legacy rule applies (IR only counts once the squad reaches 19 players).
+
+    ``captain``: squad name of the player wearing the armband (already resolved —
+    see ``chips.resolve_captain``). His score is multiplied by
+    ``captain_multiplier`` and he is ALWAYS in the returned team, even when a
+    lower score would otherwise leave him out. His row carries ``captain=True``
+    and ``base_score`` (the raw, un-multiplied points).
+
+    ``bench_boost``: return the top 15 scores with no formation rule (captain
+    still forced in) instead of a Best-11.
     """
     if not enforce_ir and len(squad) < 19:
         ir_player = None
@@ -111,6 +125,26 @@ def select_best_11(
                  "category": classify(role_str), "score": entry}
             )
 
+    forced = None
+    if captain and any(sp["name"] == captain for sp in scored_players):
+        forced = captain
+        for sp in scored_players:
+            if sp["name"] == captain:
+                sp["base_score"] = sp["score"]
+                sp["score"] = sp["score"] * captain_multiplier
+                sp["captain"] = True
+
+    if bench_boost:
+        collapsed_bb: dict[str, dict] = {}
+        for p in scored_players:
+            if p["name"] not in collapsed_bb or p["score"] > collapsed_bb[p["name"]]["score"]:
+                collapsed_bb[p["name"]] = p
+        ranked = sorted(collapsed_bb.values(), key=lambda x: x["score"], reverse=True)
+        team = ranked[:BENCH_BOOST_SIZE]
+        if forced and all(p["name"] != forced for p in team):
+            team = team[:BENCH_BOOST_SIZE - 1] + [collapsed_bb[forced]]
+        return team, []
+
     # <= 11 unique players: return each at its best-scoring position.
     unique_names = {p["name"] for p in scored_players}
     if len(unique_names) <= 11:
@@ -138,9 +172,17 @@ def select_best_11(
     unique_names = [x[0] for x in sorted_pairs]
     max_scores = [x[1] for x in sorted_pairs]
     
+    # Upper bound on what the players from idx onward can still add. With a
+    # captain, a negative scorer can always be skipped (adds at most 0) while the
+    # captain must be included (adds exactly his score, possibly negative). Without
+    # one, keep the original bound so already-scored gameweeks never re-rank.
     suffix_max_scores = [0] * (len(max_scores) + 1)
     for i in range(len(max_scores)-1, -1, -1):
-        suffix_max_scores[i] = suffix_max_scores[i+1] + max_scores[i]
+        if forced is None or unique_names[i] == forced:
+            gain = max_scores[i]
+        else:
+            gain = max(0, max_scores[i])
+        suffix_max_scores[i] = suffix_max_scores[i+1] + gain
 
     # Branch-and-bound is exponential in the worst case: when many players share
     # the same score, the bound (suffix_max_scores) can't distinguish equivalent
@@ -165,6 +207,8 @@ def select_best_11(
 
         needed = 11 - len(current_team)
         if needed == 0:
+            if forced and all(p["name"] != forced for p in current_team):
+                return
             if all(lo <= current_counts[r] for r, (lo, _) in valid_ranges.items()):
                 if current_score > best_score:
                     best_score = current_score
@@ -189,8 +233,9 @@ def select_best_11(
                 current_team.pop()
                 current_counts[cat] -= 1
                 
-        # Option 2: Skip this player
-        dfs(idx + 1, current_team, current_counts, current_score)
+        # Option 2: Skip this player (never the captain — he always plays)
+        if name != forced:
+            dfs(idx + 1, current_team, current_counts, current_score)
 
     try:
         dfs(0, [], {k: 0 for k in valid_ranges}, 0)
@@ -249,7 +294,16 @@ def select_best_11(
                 remaining -= 1
 
     greedy.sort(key=lambda x: x["score"], reverse=True)
-    return greedy[:11], warnings
+    greedy = greedy[:11]
+    if forced and all(p["name"] != forced for p in greedy):
+        cap = max((p for p in scored_players if p["name"] == forced), key=lambda x: x["score"])
+        same = [p for p in greedy if p["category"] == cap["category"]]
+        drop = min(same or greedy, key=lambda x: x["score"]) if greedy else None
+        if drop is not None and len(greedy) >= 11:
+            greedy.remove(drop)
+        greedy.append(cap)
+        greedy.sort(key=lambda x: x["score"], reverse=True)
+    return greedy, warnings
 
 
 def total_points(squad, player_scores, **kwargs) -> int:

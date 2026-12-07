@@ -68,6 +68,7 @@ class SeasonState(rx.State):
     best11_team_name: str = ""
     best11_players: list[dict[str, str]] = []
     best11_total: str = ""
+    best11_chip: str = ""
 
     # admin gameweek tools
     gw_input: str = "1"
@@ -363,9 +364,11 @@ class SeasonState(rx.State):
         best11_cache: dict = {}
         if selected_gw:
             standings = so.compute_gameweek_standings(room, selected_gw)
+            from season_engine.chips import CHIP_LABELS, TRIPLE_CAPTAIN
             gw_standings = [
                 {"participant": r["participant"], "points": str(r["points"]),
-                 "warn": "⚠️" if r.get("warnings") else ""}
+                 "warn": "⚠️" if r.get("warnings") else "",
+                 "chip": CHIP_LABELS.get(r.get("chip") or "", "")}
                 for r in standings
             ]
             # Show each Best-11 in formation order: GK, DEF, MID, FWD (cricket:
@@ -374,7 +377,10 @@ class SeasonState(rx.State):
                          "WK": 0, "BAT": 1, "AR": 2, "BWL": 3}
             best11_cache = {
                 r["participant"]: [
-                    {"name": p["name"], "role": p.get("category", p.get("role", "")), "score": str(p["score"])}
+                    {"name": p["name"], "role": p.get("category", p.get("role", "")),
+                     "score": str(p["score"]),
+                     "cap": ("TC" if r.get("chip") == TRIPLE_CAPTAIN else "C") if p.get("captain") else "",
+                     "base": str(p.get("base_score", p["score"]))}
                     for p in sorted(
                         r.get("best_11", []),
                         key=lambda p: (pos_order.get(p.get("category", ""), 9), -p["score"]),
@@ -429,9 +435,11 @@ class SeasonState(rx.State):
     def open_best11(self, team_name: str):
         self.best11_team_name = team_name
         self.best11_players = self._gw_best11_cache.get(team_name, [])
+        self.best11_chip = ""
         for row in self.gw_standings:
             if row["participant"] == team_name:
                 self.best11_total = row["points"]
+                self.best11_chip = row.get("chip", "")
                 break
         self.show_best11_modal = True
 

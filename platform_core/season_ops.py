@@ -12,7 +12,8 @@ from datetime import datetime, timedelta
 
 from season_engine.knockout import select_for_elimination
 from season_engine.names import build_index, canonical, lookup
-from season_engine.standings import cumulative_standings, gameweek_standings
+from season_engine.chips import CHIP_LABELS, CHIPS
+from season_engine.standings import captaincy_fields, cumulative_standings, gameweek_standings
 
 from .config_layer import SPORT_BY_TOURNAMENT
 
@@ -46,7 +47,7 @@ def _participants_for_gameweek(room: dict, gameweek: str) -> list[dict]:
             squad = team_snap.get("squad") or []
             out.append({"name": p["name"],
                         "squad": [{"name": s["name"], "role": s.get("role", "")} for s in squad],
-                        "ir": team_snap.get("ir")})
+                        "ir": team_snap.get("ir"), **captaincy_fields(team_snap)})
         elif isinstance(team_snap, list):   # legacy snapshot shape
             out.append({"name": p["name"],
                         "squad": [{"name": s["name"], "role": s.get("role", "")} for s in team_snap],
@@ -230,17 +231,101 @@ class SeasonError(Exception):
     """A season action failed (message is user-facing)."""
 
 
-def set_ir(room: dict, participant: str, player_name) -> None:
-    """A participant nominates their Injury Reserve player (or None to clear)."""
+def _active_participant(room: dict, participant: str) -> dict:
     by = {p["name"]: p for p in room.get("participants", [])}
     p = by.get(participant)
     if p is None:
         raise SeasonError("Unknown team.")
     if p.get("is_eliminated"):
         raise SeasonError("You've been eliminated from the tournament — you can no longer make changes.")
+    return p
+
+
+def set_ir(room: dict, participant: str, player_name) -> None:
+    """A participant nominates their Injury Reserve player (or None to clear)."""
+    p = _active_participant(room, participant)
     if player_name and not any(e["name"] == player_name for e in p.get("squad", [])):
         raise SeasonError("That player isn't in your squad.")
+    if player_name and player_name == p.get("captain"):
+        raise SeasonError(f"{player_name} is your captain — pick a different captain before IR-ing him.")
     p["ir"] = player_name or None
+
+
+# --- captaincy + chips --------------------------------------------------- #
+# QF cut = "keep top 8". Once a cut that small has run, the group stage and round
+# of 16 are over and Triple Captain / Bench Boost can no longer be played.
+CHIP_LAST_CUT = 8
+
+
+def captaincy_enabled(room: dict) -> bool:
+    return _is_football(room)
+
+
+def chips_window_open(room: dict) -> bool:
+    for h in room.get("knockout_history", []) or []:
+        try:
+            if h.get("keep_top") is not None and int(h["keep_top"]) <= CHIP_LAST_CUT:
+                return False
+        except (TypeError, ValueError):
+            continue
+    return True
+
+
+def set_captain(room: dict, participant: str, player_name) -> None:
+    """Pick (or clear, with None) the captain for the upcoming gameweek lock."""
+    if not captaincy_enabled(room):
+        raise SeasonError("Captains are only used in football rooms.")
+    p = _active_participant(room, participant)
+    if player_name:
+        if not any(e["name"] == player_name for e in p.get("squad", [])):
+            raise SeasonError("That player isn't in your squad.")
+        if player_name == p.get("ir"):
+            raise SeasonError(f"{player_name} is on your IR — he can't be captain.")
+    p["captain"] = player_name or None
+
+
+def chip_status(room: dict, participant: str) -> dict:
+    """``{chip: "active" | "used:GW" | "available" | "closed"}`` for one team."""
+    by = {p["name"]: p for p in room.get("participants", [])}
+    p = by.get(participant) or {}
+    used = p.get("chips_used") or {}
+    open_ = chips_window_open(room)
+    out = {}
+    for chip in CHIPS:
+        if chip in used:
+            out[chip] = f"used:{used[chip]}"
+        elif p.get("active_chip") == chip and open_:
+            out[chip] = "active"
+        elif open_:
+            out[chip] = "available"
+        else:
+            out[chip] = "closed"
+    return out
+
+
+def set_chip(room: dict, participant: str, chip) -> None:
+    """Play a chip for the upcoming gameweek (``None`` cancels it). Only one chip
+    per gameweek, each once per season, and only until the QF cut. A chip is spent
+    when the gameweek locks — cancelling before then keeps it."""
+    if not captaincy_enabled(room):
+        raise SeasonError("Chips are only used in football rooms.")
+    p = _active_participant(room, participant)
+    if not chip:
+        p["active_chip"] = None
+        return
+    if chip not in CHIPS:
+        raise SeasonError("Unknown chip.")
+    label = CHIP_LABELS[chip]
+    if not chips_window_open(room):
+        raise SeasonError(f"{label} can only be played in the group stage and round of 16.")
+    used = p.get("chips_used") or {}
+    if chip in used:
+        raise SeasonError(f"You already played {label} in GW{used[chip]}.")
+    other = p.get("active_chip")
+    if other and other != chip:
+        raise SeasonError(f"You've already got {CHIP_LABELS.get(other, other)} on this gameweek "
+                          "— cancel it first. Only one chip per gameweek.")
+    p["active_chip"] = chip
 
 
 def half_price_release(room: dict, participant: str, player_name: str) -> int:
@@ -343,12 +428,32 @@ def lock_gameweek(room: dict, gameweek: str) -> tuple[dict, bool]:
         p["half_releases_this_gw"] = 0  # reset allowance for the new gameweek
 
     # Snapshot AFTER the pipeline so scoring uses the locked squads + IR.
+    captaincy = captaincy_enabled(room)
+    window_open = chips_window_open(room)
     snap = {}
     for p in room.get("participants", []):
-        snap[p["name"]] = {
+        entry = {
             "squad": [{"name": s["name"], "role": s.get("role", "")} for s in p.get("squad", [])],
             "ir": p.get("ir"),
         }
+        if captaincy:
+            names = {s["name"] for s in p.get("squad", [])}
+            cap = p.get("captain")
+            # A captain released/traded/IR'd since he was picked falls back to the
+            # keeper rule (stored as None) rather than scoring for a team he left.
+            entry["captain"] = cap if (cap in names and cap != p.get("ir")) else None
+            chip = p.get("active_chip")
+            used = p.get("chips_used") or {}
+            if (chip in CHIPS and chip not in used and window_open
+                    and not p.get("is_eliminated")):
+                entry["chip"] = chip
+                p.setdefault("chips_used", {})[chip] = str(gameweek)
+            else:
+                entry["chip"] = None
+            # The armband and chip are picked fresh every gameweek.
+            p["captain"] = None
+            p["active_chip"] = None
+        snap[p["name"]] = entry
     room.setdefault("gameweek_squads", {})[str(gameweek)] = snap
     room["bidding_open"] = False
     room["trading_open"] = False
@@ -742,6 +847,11 @@ def eliminate_below_position(room: dict, gameweek: str, keep_top: int) -> tuple[
         "gameweek": str(gameweek), "keep_top": keep_top,
         "eliminated": losers, "entries": entries, "released": released,
     })
+    if not chips_window_open(room):
+        # The QF cut closes the chip window: chips queued for the next lock are
+        # withdrawn (never spent) so no one sees a chip that will not count.
+        for p in room.get("participants", []):
+            p["active_chip"] = None
     return losers, released
 
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Optional
 
 from .best11 import select_best_11
+from .chips import BENCH_BOOST, captain_multiplier, resolve_captain
 
 
 def participant_gw_points(
@@ -23,11 +24,28 @@ def participant_gw_points(
     gameweek=None,
     ir_player: Optional[str] = None,
     enforce_ir: bool = False,
+    captaincy: bool = False,
+    captain: Optional[str] = None,
+    chip: Optional[str] = None,
 ) -> tuple[int, list[dict], list[str]]:
-    """Return ``(points, best_11, warnings)`` for one participant in one gameweek."""
+    """Return ``(points, best_11, warnings)`` for one participant in one gameweek.
+
+    ``captaincy`` turns on the captain/chip rules (see ``season_engine.chips``);
+    gameweeks locked before the feature existed pass False and score as before.
+    """
+    if not captaincy:
+        team, warnings = select_best_11(
+            squad, gw_scores, is_football=is_football, gameweek=gameweek,
+            ir_player=ir_player, enforce_ir=enforce_ir,
+        )
+        return sum(p["score"] for p in team), team, warnings
+    binding_ir = ir_player if (enforce_ir or len(squad) >= 19) else None
+    actual = resolve_captain(squad, gw_scores, captain, excluded=binding_ir)
     team, warnings = select_best_11(
         squad, gw_scores, is_football=is_football, gameweek=gameweek,
         ir_player=ir_player, enforce_ir=enforce_ir,
+        captain=actual, captain_multiplier=captain_multiplier(chip),
+        bench_boost=(chip == BENCH_BOOST),
     )
     return sum(p["score"] for p in team), team, warnings
 
@@ -50,9 +68,13 @@ def gameweek_standings(
         pts, team, warns = participant_gw_points(
             p.get("squad", []), gw_scores, is_football=is_football,
             gameweek=gameweek, ir_player=p.get("ir"), enforce_ir=enforce_ir,
+            captaincy=bool(p.get("captaincy")), captain=p.get("captain"),
+            chip=p.get("chip"),
         )
         rows.append(
-            {"participant": p["name"], "points": pts, "best_11": team, "warnings": warns}
+            {"participant": p["name"], "points": pts, "best_11": team, "warnings": warns,
+             "chip": p.get("chip") if p.get("captaincy") else None,
+             "captain": next((x["name"] for x in team if x.get("captain")), None)}
         )
     rows.sort(key=lambda r: r["points"], reverse=True)
     return rows
@@ -81,16 +103,18 @@ def cumulative_standings(
         for p in participants:
             squad = p.get("squad", [])
             ir = p.get("ir")
+            extra = {}
             if squads_by_gw and gw in squads_by_gw and p["name"] in squads_by_gw[gw]:
                 snap = squads_by_gw[gw][p["name"]]
                 if isinstance(snap, dict):
                     squad = snap.get("squad", [])
                     ir = snap.get("ir", ir)
+                    extra = captaincy_fields(snap)
                 else:
                     squad = snap
                 if not isinstance(squad, list):
                     squad = []
-            gw_participants.append({"name": p["name"], "squad": squad, "ir": ir})
+            gw_participants.append({"name": p["name"], "squad": squad, "ir": ir, **extra})
 
         for row in gameweek_standings(gw_participants, scores, is_football=is_football,
                                       gameweek=gw, enforce_ir=enforce_ir):
@@ -103,6 +127,15 @@ def cumulative_standings(
     ]
     rows.sort(key=lambda r: r["points"], reverse=True)
     return rows
+
+
+def captaincy_fields(snap: dict) -> dict:
+    """Captain/chip fields of a locked snapshot entry. Only snapshots taken since
+    captaincy existed carry the ``captain`` key (possibly None = keeper rule); older
+    ones return ``{}`` so their gameweeks keep scoring exactly as they did."""
+    if not isinstance(snap, dict) or "captain" not in snap:
+        return {}
+    return {"captaincy": True, "captain": snap.get("captain"), "chip": snap.get("chip")}
 
 
 def top_n(standings: list[dict], n: int = 3) -> list[dict]:
