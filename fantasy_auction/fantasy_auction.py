@@ -724,6 +724,18 @@ def import_review_section():
 # --------------------------------------------------------------------------- #
 # Hub (your team + all teams)
 # --------------------------------------------------------------------------- #
+def _cap_btn(p, size):
+    # Football rooms only; an IR'd player can't wear the armband.
+    return rx.cond(
+        RoomState.captaincy_on & ~RoomState.am_eliminated & (p["ir"] != "yes"),
+        rx.cond(p["cap"] == "yes",
+                rx.button("un-C", size=size, variant="ghost", color_scheme="gray",
+                          on_click=RoomState.clear_captain),
+                rx.button("C", size=size, variant="ghost", color_scheme="green",
+                          title="Make captain (double points)",
+                          on_click=RoomState.set_captain(p["name"]))))
+
+
 def squad_row(p):
     # Eliminated members keep the read-only squad view but lose every action button.
     _ir_btn_sm = rx.cond(~RoomState.am_eliminated,
@@ -749,6 +761,7 @@ def squad_row(p):
         rx.hstack(
             rx.text(p["name"], style={"color": T.TEXT, "font_weight": "600",
                                       "font_size": "0.92rem"}),
+            rx.cond(p["cap"] == "yes", T.pill("C", T.SUCCESS)),
             rx.cond(p["ir"] == "yes", T.pill("IR", T.WARNING)),
             rx.cond(p["ko"] == "yes", T.pill("🚫 OUT", T.DANGER)),
             rx.cond(p["loaned"] == "yes", T.pill("ON LOAN", T.PRIMARY)),
@@ -760,6 +773,7 @@ def squad_row(p):
             rx.spacer(),
             rx.text(p["price"] + "M", style={"color": T.ACCENT, "font_family": T.MONO,
                                               "font_size": "0.85rem"}),
+            _cap_btn(p, "2"),
             _ir_btn_sm,
             _release_btn_sm,
             spacing="2", align="center",
@@ -774,12 +788,14 @@ def squad_row(p):
     desktop = rx.hstack(
         rx.cond(p["ir"] == "yes", T.pill("IR", T.WARNING), rx.box(width="34px")),
         rx.text(p["name"], style={"color": T.TEXT, "font_weight": "500"}),
+        rx.cond(p["cap"] == "yes", T.pill("C", T.SUCCESS)),
         rx.text(p["role"], style={"color": T.MUTED, "font_size": "0.8rem"}),
         rx.cond(p["ko"] == "yes", T.pill("🚫 OUT", T.DANGER)),
         rx.cond(p["loaned"] == "yes", T.pill("ON LOAN", T.PRIMARY)),
         rx.spacer(),
         rx.text(p["price"] + "M", style={"color": T.ACCENT, "font_family": T.MONO,
                 "font_size": "0.85rem"}),
+        _cap_btn(p, "1"),
         rx.cond(~RoomState.am_eliminated,
                 rx.cond(p["ir"] == "yes",
                         rx.button("unIR", size="1", variant="ghost", color_scheme="gray",
@@ -897,6 +913,63 @@ def _hub_trade_row(t):
                "border_radius": "10px", "padding": "0.55rem 0.8rem"})
 
 
+def _chip_row(label: str, desc: str, chip: str, status):
+    return rx.hstack(
+        rx.vstack(
+            rx.text(label, style={"color": T.TEXT, "font_weight": "600", "font_size": "0.9rem"}),
+            rx.text(desc, style={"color": T.MUTED, "font_size": "0.76rem"}),
+            spacing="0", align="start"),
+        rx.spacer(),
+        rx.cond(
+            status == "available",
+            rx.cond(~RoomState.am_eliminated,
+                    rx.button("Play", size="2", variant="soft", color_scheme="violet",
+                              on_click=RoomState.play_chip(chip))),
+            rx.cond(
+                status == "active",
+                rx.hstack(T.pill("ON · GW " + RoomState.current_gameweek, T.SUCCESS),
+                          rx.button("Cancel", size="2", variant="ghost", color_scheme="gray",
+                                    on_click=RoomState.cancel_chip),
+                          spacing="2", align="center"),
+                rx.cond(status == "closed",
+                        T.pill("Closed", T.MUTED),
+                        T.pill(status, T.MUTED)))),
+        width="100%", align="center", spacing="3",
+        style={"background": rx.cond(status == "active", "rgba(52,211,153,0.07)", T.SURFACE_2),
+               "border": f"1px solid {T.BORDER}", "border_radius": "10px",
+               "padding": "0.55rem 0.8rem"})
+
+
+def _captain_chips_card():
+    mult = rx.cond(RoomState.tc_status == "active", "x3", "x2")
+    return T.card(
+        rx.hstack(T.section_title("©️ Captain & chips"), rx.spacer(),
+                  T.pill("GW " + RoomState.current_gameweek, T.PRIMARY),
+                  width="100%", align="center"),
+        rx.box(height="0.5rem"),
+        rx.cond(
+            RoomState.my_captain != "",
+            rx.text("Captain: " + RoomState.my_captain + " · " + mult + " and always in your Best 11.",
+                    style={"color": T.TEXT, "font_size": "0.86rem"}),
+            rx.text("No captain picked — your best-scoring keeper who plays will captain (" + mult
+                    + "). Tap C on a player in your squad to choose.",
+                    style={"color": T.WARNING, "font_size": "0.84rem"})),
+        rx.text("If your captain doesn't play, the armband passes to your keeper. "
+                "Pick a new captain every gameweek before the deadline.",
+                style={"color": T.MUTED, "font_size": "0.76rem", "margin_top": "0.2rem"}),
+        rx.box(height="0.6rem"),
+        rx.vstack(
+            _chip_row("Triple Captain", "Captain scores x3 instead of x2.",
+                      "triple_captain", RoomState.tc_status),
+            _chip_row("Bench Boost", "Your top 15 scores count — no formation.",
+                      "bench_boost", RoomState.bb_status),
+            spacing="2", width="100%"),
+        rx.text("Each chip once, group stage and round of 16 only, one per gameweek. "
+                "You can cancel until the deadline.",
+                style={"color": T.MUTED, "font_size": "0.74rem", "margin_top": "0.4rem"}),
+        width="100%")
+
+
 def room_page():
     dashboard = rx.vstack(
         rx.cond(RoomState.am_eliminated, _eliminated_banner()),
@@ -910,6 +983,10 @@ def room_page():
                   "proposed to you"),
             columns=rx.breakpoints(initial="2", md="4"), spacing="3", width="100%"),
         rx.box(height="0.4rem"),
+        # Phones stack the columns, which would bury this under the whole squad.
+        rx.cond(RoomState.captaincy_on & ~RoomState.am_eliminated,
+                rx.box(_captain_chips_card(), width="100%",
+                       display=rx.breakpoints(initial="block", lg="none"))),
         rx.grid(
             # left column — my squad
             T.card(
@@ -943,6 +1020,9 @@ def room_page():
                 width="100%"),
             # right column — activity
             rx.vstack(
+                rx.cond(RoomState.captaincy_on & ~RoomState.am_eliminated,
+                        rx.box(_captain_chips_card(), width="100%",
+                               display=rx.breakpoints(initial="none", lg="block"))),
                 T.card(
                     rx.hstack(T.section_title("🤝 Trades proposed to you"), rx.spacer(),
                               rx.cond(RoomState.hub_trades.length() > 0,
@@ -1090,11 +1170,20 @@ def squads_page():
                           rx.select(RoomState.locked_gws, value=RoomState.view_locked_gw,
                                     placeholder="GW", on_change=RoomState.select_locked_gw),
                           width="100%", align="center"),
+                rx.cond((RoomState.locked_captain != "") | (RoomState.locked_chip != ""),
+                        rx.hstack(
+                            rx.cond(RoomState.locked_captain != "",
+                                    rx.text("©️ Captain: " + RoomState.locked_captain,
+                                            style={"color": T.MUTED, "font_size": "0.8rem"})),
+                            rx.cond(RoomState.locked_chip != "",
+                                    T.pill("🃏 " + RoomState.locked_chip, T.ACCENT)),
+                            spacing="3", align="center", margin_top="0.4rem")),
                 rx.box(height="0.6rem"),
                 rx.cond(RoomState.locked_rows.length() > 0,
                         rx.vstack(rx.foreach(RoomState.locked_rows, lambda p: rx.hstack(
                             rx.cond(p["ir"] == "yes", T.pill("IR", T.WARNING), rx.box(width="32px")),
                             rx.text(p["name"], style={"color": T.TEXT}),
+                            rx.cond(p["cap"] == "yes", T.pill("C", T.SUCCESS)),
                             rx.text(p["role"], style={"color": T.MUTED, "font_size": "0.8rem"}),
                             width="100%", align="center", spacing="3",
                             style={"background": T.SURFACE_2, "border": f"1px solid {T.BORDER}",
@@ -1739,13 +1828,13 @@ def trade_page():
 # --------------------------------------------------------------------------- #
 def _rank_table(rows, warn=False):
     def row(item):
-        team_cell = rx.table.row_header_cell(
-            rx.cond(
-                warn,
+        if warn:
+            team_cell = rx.table.row_header_cell(rx.hstack(
                 rx.link(item["participant"], on_click=lambda: SeasonState.open_best11(item["participant"]), cursor="pointer", color=T.ACCENT),
-                rx.text(item["participant"])
-            )
-        )
+                rx.cond(item["chip"] != "", T.pill(item["chip"], T.ACCENT)),
+                spacing="2", align="center"))
+        else:
+            team_cell = rx.table.row_header_cell(rx.text(item["participant"]))
         cells = [team_cell, rx.table.cell(item["points"] + " pts")]
         if warn:
             cells.append(rx.table.cell(item["warn"]))
@@ -1941,15 +2030,22 @@ def gameweek_admin_panel():
 def best11_modal():
     def _player_row(p):
         return rx.table.row(
-            rx.table.cell(p["name"]),
+            rx.table.cell(rx.hstack(rx.text(p["name"]),
+                                    rx.cond(p["cap"] != "", T.pill(p["cap"], T.SUCCESS)),
+                                    spacing="2", align="center")),
             rx.table.cell(p["role"]),
-            rx.table.cell(p["score"] + " pts")
+            rx.table.cell(rx.cond(
+                p["cap"] != "",
+                p["score"] + " pts (" + p["base"] + rx.cond(p["cap"] == "TC", " × 3)", " × 2)"),
+                p["score"] + " pts"))
         )
 
     return rx.dialog.root(
         rx.dialog.content(
-            rx.dialog.title(SeasonState.best11_team_name + " · Best 11"),
-            rx.dialog.description("Gameweek " + SeasonState.selected_gw + " — Total: " + SeasonState.best11_total + " pts"),
+            rx.dialog.title(SeasonState.best11_team_name + rx.cond(
+                SeasonState.best11_chip == "Bench Boost", " · Best 15", " · Best 11")),
+            rx.dialog.description("Gameweek " + SeasonState.selected_gw + " — Total: " + SeasonState.best11_total + " pts"
+                                  + rx.cond(SeasonState.best11_chip != "", " · 🃏 " + SeasonState.best11_chip, "")),
             rx.box(height="1rem"),
             rx.table.root(
                 rx.table.header(

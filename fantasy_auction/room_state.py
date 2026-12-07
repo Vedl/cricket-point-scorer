@@ -57,6 +57,14 @@ class RoomState(rx.State):
     my_budget: int = 0
     my_squad: list[dict[str, str]] = []
     my_ir: str = ""
+    # Captaincy + chips (football rooms only). Chip status strings come from
+    # season_ops.chip_status: "available" | "active" | "closed" | "Used in GW<n>".
+    captaincy_on: bool = False
+    my_captain: str = ""
+    tc_status: str = "available"
+    bb_status: str = "available"
+    locked_captain: str = ""
+    locked_chip: str = ""
     # True once this member's team has been knocked out of the league — they can
     # no longer make squad changes (enforced server-side in season_ops/market_ops).
     am_eliminated: bool = False
@@ -410,6 +418,23 @@ class RoomState(rx.State):
         new_ir = me.get("ir") or ""
         if self.my_ir != new_ir:
             self.my_ir = new_ir
+        new_cap_on = so.captaincy_enabled(room)
+        if self.captaincy_on != new_cap_on:
+            self.captaincy_on = new_cap_on
+        my_names = {e.get("name") for e in (me.get("squad") or []) if isinstance(e, dict)}
+        new_cap = me.get("captain") or ""
+        if new_cap not in my_names:
+            new_cap = ""          # released/traded since picked: keeper rule applies
+        if self.my_captain != new_cap:
+            self.my_captain = new_cap
+        if new_cap_on and self.my_team:
+            # "used:3" is shown as-is ("Used in GW3"); the rest are keywords.
+            st = {k: (f"Used in GW{v[5:]}" if v.startswith("used:") else v)
+                  for k, v in so.chip_status(room, self.my_team).items()}
+            if self.tc_status != st["triple_captain"]:
+                self.tc_status = st["triple_captain"]
+            if self.bb_status != st["bench_boost"]:
+                self.bb_status = st["bench_boost"]
         
         from platform_core.season_ops import _is_football
         is_fb = _is_football(room)
@@ -452,6 +477,7 @@ class RoomState(rx.State):
             {"name": e.get("name", "Unknown"), "role": e.get("role", ""), "team": e.get("team", ""),
              "price": str(e.get("buy_price", 0)),
              "ir": "yes" if e.get("name") == me.get("ir") else "no",
+             "cap": "yes" if new_cap and e.get("name") == new_cap else "no",
              "ko": "yes" if e.get("team") in ko_set else "no",
              "loaned": "yes" if e.get("acquired_via") == "loan" else "no"}
             for e in sorted_squad
@@ -570,13 +596,24 @@ class RoomState(rx.State):
         snap = room.get("gameweek_squads", {}).get(self.view_locked_gw, {})
         team = snap.get(self.view_team_sel) if isinstance(snap, dict) else None
         rows = []
+        cap, chip = "", ""
         if isinstance(team, dict):
+            from season_engine.chips import CHIP_LABELS
             ir = team.get("ir")
+            cap = team.get("captain") or ""
+            chip = CHIP_LABELS.get(team.get("chip") or "", "")
             for e in (team.get("squad") or []):
                 rows.append({"name": e["name"], "role": e.get("role", ""),
-                             "ir": "yes" if e["name"] == ir else "no"})
+                             "ir": "yes" if e["name"] == ir else "no",
+                             "cap": "yes" if cap and e["name"] == cap else "no"})
+            if "captain" in team and not cap:
+                cap = "— (keeper rule)"
         if self.locked_rows != rows:
             self.locked_rows = rows
+        if self.locked_captain != cap:
+            self.locked_captain = cap
+        if self.locked_chip != chip:
+            self.locked_chip = chip
 
     @rx.event
     def select_view_team(self, name: str):
@@ -632,6 +669,44 @@ class RoomState(rx.State):
         repo.save(doc)
         self._refresh(room)
         self.msg = f"🩹 IR set to {player}."
+
+    def _season_action(self, fn, ok_msg: str):
+        self.msg = ""
+        if self.is_spectator:
+            return
+        code, doc, room = self._load()
+        if not room:
+            return
+        try:
+            fn(room)
+        except SeasonError as exc:
+            self.msg = f"⚠️ {exc}"
+            return
+        repo.save(doc)
+        self._refresh(room)
+        self.msg = ok_msg
+
+    @rx.event
+    def set_captain(self, player: str):
+        self._season_action(lambda r: so.set_captain(r, self.my_team, player),
+                            f"©️ {player} is your captain for GW{self.current_gameweek}.")
+
+    @rx.event
+    def clear_captain(self):
+        self._season_action(lambda r: so.set_captain(r, self.my_team, None),
+                            "Captain cleared — your best keeper who plays will captain.")
+
+    @rx.event
+    def play_chip(self, chip: str):
+        from season_engine.chips import CHIP_LABELS
+        self._season_action(lambda r: so.set_chip(r, self.my_team, chip),
+                            f"🃏 {CHIP_LABELS.get(chip, chip)} is on for GW{self.current_gameweek}. "
+                            "You can cancel it until the deadline.")
+
+    @rx.event
+    def cancel_chip(self):
+        self._season_action(lambda r: so.set_chip(r, self.my_team, None),
+                            "Chip cancelled — it's still available to use later.")
 
     @rx.event
     def clear_ir(self):
