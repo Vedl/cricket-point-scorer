@@ -248,3 +248,32 @@ def test_cricket_rooms_unaffected():
         so.set_captain(room, "Alice", "Olise")
     so.lock_gameweek(room, "3")
     assert "captain" not in room["gameweek_squads"]["3"]["Alice"]
+
+
+def _firebase_round_trip(obj):
+    """Firebase drops null values: ``{"captain": None}`` comes back without the key."""
+    if isinstance(obj, dict):
+        return {k: _firebase_round_trip(v) for k, v in obj.items() if v is not None}
+    if isinstance(obj, list):
+        return [_firebase_round_trip(v) for v in obj]
+    return obj
+
+
+def test_keeper_rule_survives_firebase_dropping_null_captain():
+    # A team with no captain is snapshotted as captain None; after Firebase drops it
+    # the snapshot must still score with the keeper as captain.
+    room = _room()
+    so.lock_gameweek(room, "3")
+    room = _firebase_round_trip(room)
+    assert "captain" not in room["gameweek_squads"]["3"]["Alice"]
+    row = so.compute_gameweek_standings(room, "3")[0]
+    assert row["captain"] == "Arsenal Keeper"
+    keeper = next(p for p in row["best_11"] if p["name"] == "Arsenal Keeper")
+    assert keeper["score"] == 18 and keeper["captain"]
+
+
+def test_old_snapshots_without_captaincy_flag_score_unchanged():
+    room = _room()
+    base = so.compute_gameweek_standings(room, "3")[0]["points"]
+    room["gameweek_squads"] = {"3": {"Alice": {"squad": SQUAD}}}
+    assert so.compute_gameweek_standings(room, "3")[0]["points"] == base

@@ -437,6 +437,8 @@ def lock_gameweek(room: dict, gameweek: str) -> tuple[dict, bool]:
             "ir": p.get("ir"),
         }
         if captaincy:
+            # The flag survives Firebase, which drops ``captain: None``.
+            entry["captaincy"] = True
             names = {s["name"] for s in p.get("squad", [])}
             cap = p.get("captain")
             # A captain released/traded/IR'd since he was picked falls back to the

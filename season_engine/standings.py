@@ -129,11 +129,21 @@ def cumulative_standings(
     return rows
 
 
+def snapshot_has_captaincy(snap: dict) -> bool:
+    """Whether a locked snapshot entry was taken with captaincy on.
+
+    Snapshots locked since captaincy existed carry ``captaincy: True``. The flag is
+    needed because Firebase drops null values: a team with no captain (keeper rule)
+    is stored with ``captain: None``, which comes back with no ``captain`` key at
+    all. Snapshots from before the flag existed are recognised by ``captain`` alone."""
+    return isinstance(snap, dict) and (bool(snap.get("captaincy")) or "captain" in snap)
+
+
 def captaincy_fields(snap: dict) -> dict:
-    """Captain/chip fields of a locked snapshot entry. Only snapshots taken since
-    captaincy existed carry the ``captain`` key (possibly None = keeper rule); older
-    ones return ``{}`` so their gameweeks keep scoring exactly as they did."""
-    if not isinstance(snap, dict) or "captain" not in snap:
+    """Captain/chip fields of a locked snapshot entry. Older snapshots (taken before
+    captaincy existed) return ``{}`` so their gameweeks keep scoring exactly as they
+    did; a missing captain on a captaincy snapshot means the keeper rule."""
+    if not snapshot_has_captaincy(snap):
         return {}
     return {"captaincy": True, "captain": snap.get("captain"), "chip": snap.get("chip")}
 

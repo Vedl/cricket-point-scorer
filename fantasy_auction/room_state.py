@@ -599,6 +599,7 @@ class RoomState(rx.State):
         cap, chip = "", ""
         if isinstance(team, dict):
             from season_engine.chips import CHIP_LABELS
+            from season_engine.standings import snapshot_has_captaincy
             ir = team.get("ir")
             cap = team.get("captain") or ""
             chip = CHIP_LABELS.get(team.get("chip") or "", "")
@@ -606,7 +607,7 @@ class RoomState(rx.State):
                 rows.append({"name": e["name"], "role": e.get("role", ""),
                              "ir": "yes" if e["name"] == ir else "no",
                              "cap": "yes" if cap and e["name"] == cap else "no"})
-            if "captain" in team and not cap:
+            if snapshot_has_captaincy(team) and not cap:
                 cap = "— (keeper rule)"
         if self.locked_rows != rows:
             self.locked_rows = rows
