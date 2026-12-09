@@ -501,6 +501,16 @@ def calc_all_players_whoscored(ws_url, registered_positions=None):
                 print(f"[FootballScorer] Error loading players database: {e}")
 
     from scoring.positions import map_role_to_pos, position_score_map
+    from season_engine import names as _names
+
+    # WhoScored and the squad list spell some names differently (accents, "Nico Paz"
+    # vs "Nicolás Paz", mononyms). Match the same way points are credited to squads,
+    # so those players are scored at their listed position, not where they played.
+    _pos_index = _names.build_index(registered_positions)
+
+    def _registered_role(name):
+        role = registered_positions.get(name)
+        return role if role is not None else _names.lookup(_pos_index, name, "")
 
     scores = []
 
@@ -518,10 +528,10 @@ def calc_all_players_whoscored(ws_url, registered_positions=None):
         t_score = row['goals_scored']
         t_conc = row['goals_conceded']
 
-        pos_reg = map_role_to_pos(registered_positions.get(name, ""))
+        pos_reg = map_role_to_pos(_registered_role(name))
 
         # KEY RULE: a player's POINTS are always computed from their REGISTERED
-        # position; the position they actually played only adds an extra ELIGIBLE
+        # (listed) position; the position they actually played only adds an extra ELIGIBLE
         # Best-11 slot carrying that SAME registered-position score. (Kimmich, a
         # listed DEF playing MID, earns his defender points but may fill a MID slot.)
         # Players not in the squad DB fall back to scoring at their played position.

@@ -93,24 +93,24 @@ def _score_fn(table):
     return fn
 
 
-def test_score_takes_higher_of_registered_and_played_kimmich():
+def test_score_is_registered_even_when_played_is_higher_kimmich():
     # Listed DEF, played MID. DEF formula would give 40, MID formula 55.
     fn = _score_fn({"DEF": 40, "MID": 55})
     out = position_score_map("DEF", "MID", fn)
-    # Both eligible slots carry the HIGHER (MID) score.
-    assert out == {"DEF": 55, "MID": 55}
-    assert sorted(fn.calls) == ["DEF", "MID"]
+    # Both eligible slots carry the REGISTERED (DEF) score; MID is never scored.
+    assert out == {"DEF": 40, "MID": 40}
+    assert fn.calls == ["DEF"]
 
 
-def test_score_registered_wins_when_it_is_higher():
+def test_score_registered_when_it_is_higher():
     fn = _score_fn({"DEF": 70, "MID": 55})
     assert position_score_map("DEF", "MID", fn) == {"DEF": 70, "MID": 70}
 
 
 def test_score_baku_case_registered_mid_played_def():
-    # Ridle Baku: registered MID (23), played right back (27) -> 27 in both slots.
+    # Ridle Baku: registered MID (23), played right back (27) -> 23 in both slots.
     fn = _score_fn({"MID": 23, "DEF": 27})
-    assert position_score_map("MID", "DEF", fn) == {"MID": 27, "DEF": 27}
+    assert position_score_map("MID", "DEF", fn) == {"MID": 23, "DEF": 23}
 
 
 def test_score_equal_scores_are_unchanged():
@@ -157,10 +157,10 @@ def test_score_no_position_known_returns_empty():
 def test_score_map_accepts_free_text_positions():
     fn = _score_fn({"DEF": 12, "MID": 99})
     out = position_score_map("Centre Back", "Central Midfield", fn)
-    assert out == {"DEF": 99, "MID": 99}
+    assert out == {"DEF": 12, "MID": 12}
 
 
-def test_score_negative_scores_still_take_the_higher():
-    # A red-carded defender can go negative; the better (less negative) one wins.
+def test_score_negative_scores_stay_registered():
+    # A red-carded defender can go negative; the played position doesn't rescue him.
     fn = _score_fn({"DEF": -7, "MID": -3})
-    assert position_score_map("DEF", "MID", fn) == {"DEF": -3, "MID": -3}
+    assert position_score_map("DEF", "MID", fn) == {"DEF": -7, "MID": -7}
