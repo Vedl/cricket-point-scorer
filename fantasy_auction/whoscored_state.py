@@ -17,6 +17,23 @@ from .state import AppState
 _WS_WRITABLE_FIELDS = frozenset({"url"})
 
 
+def _room_positions(code: str) -> dict | None:
+    """The room's listed positions, so the calculator scores every player exactly as
+    the points table does. ``None`` (no room / not football) lets the scorer pick the
+    pool from the match link."""
+    if not code:
+        return None
+    from platform_core import scoring_ops
+    from .state import repo
+    try:
+        room = repo.load_room(code)
+    except Exception:
+        return None
+    if not room or not scoring_ops.is_football_room(room):
+        return None
+    return scoring_ops.registered_positions(room)
+
+
 class WhoScoredState(rx.State):
     url: str = ""
     running: bool = False
@@ -52,13 +69,15 @@ class WhoScoredState(rx.State):
             self.results = []
             self.count = 0
             url = self.url.strip()
+            code = self.room_code
         if not url:
             async with self:
                 self.running = False
                 self.error = "Paste a WhoScored match link first."
             return
         try:
-            rows = await asyncio.to_thread(whoscored_points, url)
+            positions = await asyncio.to_thread(_room_positions, code)
+            rows = await asyncio.to_thread(whoscored_points, url, positions)
             err = None
         except Exception as exc:  # network / parse / bot-block
             rows, err = None, str(exc)

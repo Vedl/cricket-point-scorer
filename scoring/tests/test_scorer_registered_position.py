@@ -89,3 +89,23 @@ def test_zero_minute_player_is_dropped(monkeypatch):
     _install_fakes(monkeypatch, df, {"DEF": 40, "MID": 55, "FWD": 70, "GK": 10})
     out = fsc.calc_all_players_whoscored("http://x", registered_positions={"BenchWarmer": "Forward"})
     assert out[out["Player"] == "BenchWarmer"]["Score"].dropna().empty
+
+
+def test_calculator_uses_the_given_listed_positions_not_the_world_cup_file(monkeypatch):
+    # Olise: France list him as a Forward (World Cup file), UEFA as a Midfielder.
+    # The calculator must show what the room's points table uses.
+    import scoring
+    df = pd.DataFrame([_player_row("Michael Olise", "MID")])
+    _install_fakes(monkeypatch, df, {"DEF": 40, "MID": 60, "FWD": 78, "GK": 10})
+    rows = scoring.whoscored_points("http://x", {"Michael Olise": "Midfielder"})
+    assert [(r["player"], r["pos"], r["score"]) for r in rows] == [("Michael Olise", "MID", 60)]
+
+
+def test_calculator_reads_ucl_positions_from_a_champions_league_link(monkeypatch):
+    import scoring
+    df = pd.DataFrame([_player_row("Michael Olise", "MID")])
+    _install_fakes(monkeypatch, df, {"DEF": 40, "MID": 60, "FWD": 78, "GK": 10})
+    rows = scoring.whoscored_points(
+        "https://www.whoscored.com/matches/2029112/live/"
+        "europe-champions-league-2026-2027-bayern-munich-slavia-prague")
+    assert (rows[0]["pos"], rows[0]["score"]) == ("MID", 60)

@@ -79,25 +79,45 @@ def _scrape_grouped(url: str, positions: dict | None = None):
     return out
 
 
-def whoscored_points(url: str) -> list[dict]:
+def _positions_for_url(url: str) -> dict | None:
+    """Listed positions for a match when no room is given, picked by competition.
+
+    A Champions League link is scored against UEFA's squad lists (the same pool the
+    UCL room uses); anything else keeps the World Cup file default (``None``)."""
+    if "champions-league" not in (url or "").lower():
+        return None
+    from platform_core.config_layer import UCL_2026, room_player_pool
+    return {p.name: p.role for p in room_player_pool({"tournament_type": UCL_2026})}
+
+
+def whoscored_points(url: str, positions: dict | None = None) -> list[dict]:
     """Per-player display rows: ``{player, team, pos, score, minutes}`` sorted desc.
 
-    A player's position is their REGISTERED position from the squad database when
-    known (so substitutes show their real position, not a generic "MID"); the score
-    is that position's score.
+    ``positions`` (name -> listed role) should be the room's own pool, so the
+    calculator agrees with the points table: every player is scored and shown at his
+    LISTED position. Without it the competition is read from the link.
     """
-    pos_map = _json_pos_map()
+    from scoring.positions import map_role_to_pos
+    from season_engine import names
+
+    if positions is None:
+        positions = _positions_for_url(url)
+    if positions is None:
+        pos_map = _json_pos_map()
+    else:
+        pos_map = {n: map_role_to_pos(r) for n, r in positions.items()}
+    pos_index = names.build_index(pos_map)
     rows = []
-    for name, e in _scrape_grouped(url).items():
+    for name, e in _scrape_grouped(url, positions).items():
         by_pos = e["by_pos"]
-        reg = pos_map.get(name)
+        reg = pos_map.get(name) or names.lookup(pos_index, name)
         if reg and reg in by_pos:
             pos, score = reg, by_pos[reg]
         elif reg:
             pos = reg
             score = max(by_pos.values()) if by_pos else 0
         else:
-            # not in DB: best-scoring position WhoScored gave (avoid defaulting to MID)
+            # not listed anywhere: the position WhoScored gave (avoid defaulting to MID)
             pos, score = max(by_pos.items(), key=lambda kv: kv[1]) if by_pos else ("", 0)
         rows.append({"player": name, "team": e["team"], "pos": pos,
                      "score": score, "minutes": e["minutes"]})
